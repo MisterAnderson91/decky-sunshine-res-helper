@@ -96,6 +96,7 @@ def _on_sleep(going_to_sleep: bool) -> None:
 
     if going_to_sleep:
         log.info("System going to sleep")
+        cecd.set_hold(True)
         with _lock:
             was_connected = _state["connected"]
             if was_connected:
@@ -115,6 +116,10 @@ def _on_sleep(going_to_sleep: bool) -> None:
                 else:
                     log.warning("Disconnect before sleep failed")
 
+        if display._get_config()["block_wol_tv"]:
+            log.info("Masking cecd before sleep...")
+            cecd.mask_for_sleep(display.target_user)
+
         # Release the inhibitor so the system can actually suspend
         _release_inhibitor()
 
@@ -126,6 +131,8 @@ def _on_sleep(going_to_sleep: bool) -> None:
         with _lock:
             should_reconnect = _state["sleep_was_connected"]
             args = _state["connect_args"]
+
+        cecd.after_wake(display.target_user, resuming_stream=bool(should_reconnect and args))
 
         if should_reconnect and args:
             width, height, refresh_rate, device, hdr = args
@@ -142,6 +149,8 @@ def _on_sleep(going_to_sleep: bool) -> None:
                     log.info("Reconnected after wake")
                 else:
                     log.error("Failed to reconnect after wake")
+            if not ok:
+                cecd.restore(display.target_user)
 
 
 # ---------------------------------------------------------------------------
@@ -206,16 +215,19 @@ def _watch_sunshine_pid(pid: int) -> None:
 
 
 def _on_shutdown_signal(shutting_down: bool) -> None:
+    # Bringing cecd back now could wake the TV
+    cecd.set_hold(shutting_down)
     if not shutting_down:
         return
     log.info("System shutting down — reverting display resolution")
-    with _lock:
-        connected = _state["connected"]
-    if connected:
-        ok = display.disconnect()
+    with display.lock:
         with _lock:
-            if ok:
-                _state["connected"] = False
+            connected = _state["connected"]
+        if connected:
+            ok = display.disconnect()
+            with _lock:
+                if ok:
+                    _state["connected"] = False
 
 
 def _on_sunshine_unit_changed(body) -> None:
@@ -329,15 +341,17 @@ def _watch_sunshine_logs(target_home: str) -> None:
     disconnect_timer = None
     
     def do_disconnect():
-        with _lock:
-            connected = _state["connected"]
-        if connected:
-            log.info("Network drop timeout reached — auto-reverting display resolution")
-            ok = display.disconnect()
+        # Held until dropped_out is set, so a client reconnecting meanwhile sees it
+        with display.lock:
             with _lock:
-                if ok:
-                    _state["connected"] = False
-                    _state["dropped_out"] = True
+                connected = _state["connected"]
+            if connected:
+                log.info("Network drop timeout reached — auto-reverting display resolution")
+                ok = display.disconnect()
+                with _lock:
+                    if ok:
+                        _state["connected"] = False
+                        _state["dropped_out"] = True
 
     try:
         while _running:
@@ -359,7 +373,7 @@ def _watch_sunshine_logs(target_home: str) -> None:
                     disconnect_timer.cancel()
                     disconnect_timer = None
                 
-                with _lock:
+                with display.lock, _lock:
                     dropped_out = _state.get("dropped_out", False)
                     args = _state.get("connect_args")
                 
@@ -483,16 +497,22 @@ def _shutdown(signum, frame) -> None:
     log.info("Received signal %d — shutting down", signum)
     _running = False
 
-    with _lock:
-        connected = _state["connected"]
+    if cecd.is_system_stopping():
+        cecd.set_hold(True)
 
-    if connected:
-        log.info("Reverting display resolution before exit")
-        ok = display.disconnect()
+    # The shutdown signal may already be reverting the display in the listener thread
+    with display.lock:
         with _lock:
-            if ok:
-                _state["connected"] = False
+            connected = _state["connected"]
 
+        if connected:
+            log.info("Reverting display resolution before exit")
+            ok = display.disconnect()
+            with _lock:
+                if ok:
+                    _state["connected"] = False
+
+    cecd.restore(display.target_user, force=True)
     _cleanup()
     sys.exit(0)
 
@@ -615,8 +635,8 @@ def main() -> None:
         log.info("Cleaning up stale virtual display state file...")
         stale_virt.unlink()
 
-    # Left masked by a crash earlier this boot
-    if not sunshine_pid:
+    # Left masked by a crash earlier this boot, unless a stream still needs it
+    if not sunshine_pid or not stale_virt.exists():
         cecd.restore(target_user)
 
     sleep_thread = threading.Thread(target=_dbus_listener, daemon=True, name="dbus-listener")

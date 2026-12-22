@@ -93,7 +93,7 @@ class InstallerApp(QMainWindow):
         adv_layout.setContentsMargins(10, 0, 0, 0)
         
         self.config_path = os.path.expanduser("~/.local/share/decky-sunshine-res-helper/config.conf")
-        self.default_config = {"enable_hdr": True, "native_res": True, "force_composite": False, "mask_cecd": False}
+        self.default_config = {"enable_hdr": True, "native_res": True, "force_composite": False, "mask_cecd": False, "block_wol_tv": False}
         self.saved_config = self.default_config.copy()
         
         if os.path.exists(self.config_path):
@@ -106,6 +106,7 @@ class InstallerApp(QMainWindow):
                     self.saved_config["native_res"] = parser.getboolean("Settings", "native_res", fallback=self.saved_config["native_res"])
                     self.saved_config["force_composite"] = parser.getboolean("Settings", "force_composite", fallback=self.saved_config["force_composite"])
                     self.saved_config["mask_cecd"] = parser.getboolean("Settings", "mask_cecd", fallback=self.saved_config["mask_cecd"])
+                    self.saved_config["block_wol_tv"] = parser.getboolean("Settings", "block_wol_tv", fallback=self.saved_config["block_wol_tv"])
             except Exception:
                 pass
                 
@@ -121,10 +122,16 @@ class InstallerApp(QMainWindow):
         self.cb_composite.setChecked(self.saved_config["force_composite"])
         adv_layout.addWidget(self.cb_composite)
         
-        self.cb_cecd = QCheckBox("Disable HDMI-CEC While Streaming (Keeps TV Off)")
-        self.cb_cecd.setToolTip("Masks cecd.service on connect and unmasks it on disconnect.")
+        self.cb_cecd = QCheckBox("Disable HDMI-CEC While Streaming")
+        self.cb_cecd.setToolTip("Stops SteamOS turning on your TV or switching its input during a stream.")
         self.cb_cecd.setChecked(self.saved_config["mask_cecd"])
         adv_layout.addWidget(self.cb_cecd)
+        
+        self.cb_wol = QCheckBox("Block Wake-on-LAN From Turning On the TV")
+        self.cb_wol.setToolTip("Stops your TV turning on when Moonlight's \"Wake PC\" wakes this device from sleep.\n"
+                               "Wired Ethernet only. If HDMI-CEC ever stays off by mistake, reboot to fix it.")
+        self.cb_wol.setChecked(self.saved_config["block_wol_tv"])
+        adv_layout.addWidget(self.cb_wol)
         
         self.save_cfg_btn = QPushButton("Save Settings")
         self.save_cfg_btn.setMinimumHeight(35)
@@ -140,6 +147,7 @@ class InstallerApp(QMainWindow):
         self.cb_native.toggled.connect(self._on_config_changed)
         self.cb_composite.toggled.connect(self._on_config_changed)
         self.cb_cecd.toggled.connect(self._on_config_changed)
+        self.cb_wol.toggled.connect(self._on_config_changed)
         
         self.layout.addWidget(self.adv_btn)
         self.layout.addWidget(self.adv_widget)
@@ -310,6 +318,10 @@ class InstallerApp(QMainWindow):
                     else:
                         shutil.copy2(src_item, dest_item)
             
+            # install.sh replaces everything in the install folder, so pass the saved settings along
+            if script_name == "install.sh" and os.path.exists(self.config_path):
+                shutil.copy2(self.config_path, os.path.join(temp_dir, "config.conf"))
+            
             temp_script_path = os.path.join(temp_dir, script_name)
             
             # We construct a bash command to run the script via sudo, and then wait for user input so the window doesn't immediately close
@@ -352,7 +364,8 @@ class InstallerApp(QMainWindow):
             "enable_hdr": str(self.cb_hdr.isChecked()),
             "native_res": str(self.cb_native.isChecked()),
             "force_composite": str(self.cb_composite.isChecked()),
-            "mask_cecd": str(self.cb_cecd.isChecked())
+            "mask_cecd": str(self.cb_cecd.isChecked()),
+            "block_wol_tv": str(self.cb_wol.isChecked())
         }
         os.makedirs(os.path.dirname(self.config_path), exist_ok=True)
         with open(self.config_path, "w") as f:
@@ -375,22 +388,59 @@ class InstallerApp(QMainWindow):
         if update_cb(self.cb_native, "native_res"): changed = True
         if update_cb(self.cb_composite, "force_composite"): changed = True
         if update_cb(self.cb_cecd, "mask_cecd"): changed = True
+        if update_cb(self.cb_wol, "block_wol_tv"): changed = True
         
         self.save_cfg_btn.setEnabled(changed)
         
     def _save_config_standalone(self):
         self._save_config()
+        self._mark_config_saved()
+
+    def _mark_config_saved(self):
         self.saved_config = {
             "enable_hdr": self.cb_hdr.isChecked(),
             "native_res": self.cb_native.isChecked(),
             "force_composite": self.cb_composite.isChecked(),
-            "mask_cecd": self.cb_cecd.isChecked()
+            "mask_cecd": self.cb_cecd.isChecked(),
+            "block_wol_tv": self.cb_wol.isChecked()
         }
         self._on_config_changed()
 
+    def _install_stamp(self):
+        """Changes whenever install.sh gets as far as installing the files."""
+        try:
+            return os.stat(os.path.join(os.path.dirname(self.config_path), "version.txt")).st_mtime_ns
+        except OSError:
+            return None
+
     def install(self):
+        stamp_before = self._install_stamp()
         self._save_config()
+        self._mark_config_saved()
         self.run_script("install.sh")
+        
+        was_update = stamp_before is not None
+        if was_update and self._install_stamp() != stamp_before:
+            self._warn_about_custom_settings()
+
+    def _warn_about_custom_settings(self):
+        checkboxes = {
+            "enable_hdr": self.cb_hdr,
+            "native_res": self.cb_native,
+            "force_composite": self.cb_composite,
+            "mask_cecd": self.cb_cecd,
+            "block_wol_tv": self.cb_wol,
+        }
+        changed = [f"• {cb.text()}: {'On' if cb.isChecked() else 'Off'}"
+                   for key, cb in checkboxes.items() if cb.isChecked() != self.default_config[key]]
+        if not changed:
+            return
+        self.adv_btn.setChecked(True)
+        QMessageBox.information(
+            self, "Check Your Settings",
+            "Your settings were kept, but some are different from the defaults:\n\n"
+            + "\n".join(changed)
+            + "\n\nPlease check them under Advanced Options before you exit.")
 
     def uninstall(self):
         self.run_script("uninstall.sh")

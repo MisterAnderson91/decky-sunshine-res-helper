@@ -11,7 +11,7 @@ It runs as a persistent daemon and automatically manages display connections by 
 - **Matches Stream Resolution**: Generates custom EDIDs on-the-fly to exactly match your Moonlight client's resolution and refresh rate.
 - **HDR Support (Optional)**: Automatically toggles HDR capability on the host based on the client's Moonlight "Enable HDR" setting. Can be configured in the installer's Advanced Options.
 - **Automatic Game Resolution Matching (Optional)**: Temporarily overrides Steam's global "Maximum Game Resolution" setting so games start and render at the client's native resolution without manual configuration, and reloads your previous setting on disconnect. Can be disabled in the installer's Advanced Options.
-- **Disable HDMI-CEC While Streaming (Optional)**: Masks SteamOS's `cecd.service` on connect and unmasks it on disconnect, for TVs that turn on during streaming. Off by default. Can be enabled in the installer's Advanced Options.
+- **Keep Your TV Off While Streaming (Optional)**: Two options stop SteamOS turning on your TV, or switching its input, when you're playing on another device. Both are off by default. See [Stop Your TV Turning On](#stop-your-tv-turning-on-optional).
 - **Resilient & Safe**: Automatically restores your physical display when you disconnect, if Sunshine crashes, if the network drops, or before the Steam Deck goes to sleep.
 - **Easy Installation**: Ships as a standalone graphical AppImage for one-click installation and updates.
 - **Gamescope Native**: Designed to work in SteamOS Game Mode so there's no need to switch to Desktop mode for streaming.
@@ -129,6 +129,36 @@ The daemon holds a systemd sleep inhibitor lock so it can clean up before the sy
 
 Both `PrepareForShutdown` (via DBus) and SIGTERM trigger a graceful disconnect before the process exits, so physical displays are restored even if Sunshine didn't send an undo command.
 
+### Stop Your TV Turning On (Optional)
+
+SteamOS can control your TV through the HDMI cable, using a feature called HDMI-CEC. It turns the TV on and switches it to the right input when you start playing. That's great on the couch, but annoying when you're streaming to another device and someone else is watching TV, or it's off for the night.
+
+Two options in the installer's **Advanced Options** can stop this. Both are off by default, and you can use either one or both.
+
+#### Disable HDMI-CEC While Streaming
+
+**Use this if** your TV turns on or changes input *during* a stream.
+
+HDMI-CEC is switched off when you connect with Moonlight, and back on when your stream ends. During streaming, your TV remote can't control SteamOS and your TV won't switch inputs to the SteamOS device (e.g. when opening the Steam menu).
+
+#### Block Wake-on-LAN From Turning On the TV
+
+**Use this if** your TV turns on or changes input when you press **Wake PC** in Moonlight.
+
+**Wake PC** wakes your SteamOS device from sleep over your network, which is called Wake-on-LAN. SteamOS then turns on the TV, before you've even connected. With this option on:
+
+- **Waking it with Wake PC** leaves your TV alone.
+- **Waking it with a controller or the power button** still turns on your TV as usual.
+
+To do this, the helper switches HDMI-CEC off every time your device goes to sleep. When it wakes, the helper checks what woke it. If it was a controller or the power button, HDMI-CEC comes straight back on. If it was Wake-on-LAN, it comes back after about 20 seconds, once SteamOS has finished trying to turn on the TV.
+
+**Notes:**
+
+- HDMI-CEC is switched off while your device is asleep, so your TV can't wake it over HDMI-CEC (e.g. by turning on the TV or switching to its input).
+- There's a small risk that HDMI-CEC stays off by mistake if something goes wrong. You'd notice that your TV no longer turns on or switches input with your SteamOS device. **Rebooting fixes it**, because the switch-off never survives a restart.
+
+This option only works if your SteamOS device is connected to your network with an Ethernet cable. Anything else that wakes it over the network, such as a smart home app, is treated the same as Wake PC.
+
 ## Known Issues
 
 - Everything appears small when a device with a Retina display connects
@@ -136,7 +166,7 @@ Both `PrepareForShutdown` (via DBus) and SIGTERM trigger a graceful disconnect b
 - Very high resolutions and refresh rates may not work due to EDID 1.4 pixel-clock limits
 - Stuttering on some displays: Enable V-Sync and frame pacing in Moonlight.
 - **Black screen upon connection**: Try enabling the **Force Composite** option in the installer's Advanced Options.
-- **TV turns on while streaming**: Try enabling the **Disable HDMI-CEC While Streaming** option in the installer's Advanced Options. It only applies once a client connects, so it can't stop the TV turning on when the host itself wakes from sleep.
+- **TV turns on or switches input when you stream**: See [Stop Your TV Turning On](#stop-your-tv-turning-on-optional).
 
 
 ## Tested On

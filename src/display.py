@@ -4,7 +4,10 @@ Connect and disconnect virtual displays by managing EDIDs and sysfs connector st
 
 from __future__ import annotations
 
+import functools
 import logging
+import os
+import threading
 import time
 from pathlib import Path
 
@@ -30,9 +33,22 @@ MAX_MODE_ATTEMPTS = 4
 
 target_user = "deck"
 
+# Held while the display changes. connect() and disconnect() are called from several
+# threads (commands, sleep/shutdown signals, network drops) and must not overlap.
+lock = threading.RLock()
+
+
+def _one_at_a_time(func):
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with lock:
+            return func(*args, **kwargs)
+    return wrapper
+
+
 def _get_config() -> dict:
     import configparser
-    cfg = {"enable_hdr": True, "native_res": True, "force_composite": False, "mask_cecd": False}
+    cfg = {"enable_hdr": True, "native_res": True, "force_composite": False, "mask_cecd": False, "block_wol_tv": False}
     try:
         if CONFIG_FILE.exists():
             parser = configparser.ConfigParser()
@@ -42,6 +58,7 @@ def _get_config() -> dict:
                 cfg["native_res"] = parser.getboolean("Settings", "native_res", fallback=cfg["native_res"])
                 cfg["force_composite"] = parser.getboolean("Settings", "force_composite", fallback=cfg["force_composite"])
                 cfg["mask_cecd"] = parser.getboolean("Settings", "mask_cecd", fallback=cfg["mask_cecd"])
+                cfg["block_wol_tv"] = parser.getboolean("Settings", "block_wol_tv", fallback=cfg["block_wol_tv"])
     except Exception as e:
         log.error(f"Error reading config: {e}")
     return cfg
@@ -52,6 +69,21 @@ def _get_boot_id() -> str:
         return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     except Exception:
         return ""
+
+def _save_durably(path: Path, text: str) -> None:
+    """Write a file so a power cut leaves either the old contents or the new, never a partial file."""
+    temp = path.with_name(path.name + ".tmp")
+    with open(temp, "w") as f:
+        _ = f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temp, path)
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
 
 def _override_steam_settings(config: dict) -> None:
     """
@@ -68,7 +100,7 @@ def _override_steam_settings(config: dict) -> None:
                 if current is None:
                     log.error("  Could not read Steam Maximum Game Resolution — leaving it unchanged")
                 else:
-                    _ = STEAM_RES_STATE_FILE.write_text(f"{current}\n{_get_boot_id()}\n")
+                    _save_durably(STEAM_RES_STATE_FILE, f"{current}\n{_get_boot_id()}\n")
                     log.info(f"  ✓ Saved Steam Maximum Game Resolution: '{current}'")
                     if current != "Native":
                         if steam_settings.write_global_resolution("Native", target_user):
@@ -82,7 +114,7 @@ def _override_steam_settings(config: dict) -> None:
                 log.info(f"  Steam Force Composite already saved as '{saved_fc}' — keeping it")
             else:
                 current_fc = steam_settings.read_force_composite(target_user)
-                _ = FC_STATE_FILE.write_text(f"{current_fc}\n{_get_boot_id()}\n")
+                _save_durably(FC_STATE_FILE, f"{current_fc}\n{_get_boot_id()}\n")
                 log.info(f"  ✓ Saved Steam Force Composite: '{current_fc}'")
                 if not current_fc:
                     if steam_settings.write_force_composite(True, target_user):
@@ -135,6 +167,7 @@ def _get_target_uid() -> int:
     except KeyError:
         return 1000
 
+@_one_at_a_time
 def connect(width: int, height: int, refresh_rate: int, device: str | None = None, enable_hdr: bool = False) -> bool:
     """
     Connect a virtual display:
@@ -298,6 +331,7 @@ def _driver_lists_mode(card_name: str, port: str, width: int, height: int) -> bo
     return f"{width}x{height}" in modes
 
 
+@_one_at_a_time
 def disconnect() -> bool:
     """
     Disconnect virtual display:
