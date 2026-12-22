@@ -17,7 +17,7 @@ from src.drm import (
 
 log = logging.getLogger(__name__)
 from src.edid import create_edid, find_exact_vic, find_hf_vsdb, get_pixel_clock_info, rank_fallback_modes
-from src import steam_settings
+from src import cecd, steam_settings
 
 SCRIPT_DIR = Path(__file__).parent.parent.absolute()
 STEAM_RES_STATE_FILE = SCRIPT_DIR / "gamescope_game_resolution_global.state"
@@ -32,7 +32,7 @@ target_user = "deck"
 
 def _get_config() -> dict:
     import configparser
-    cfg = {"enable_hdr": True, "native_res": True, "force_composite": False}
+    cfg = {"enable_hdr": True, "native_res": True, "force_composite": False, "mask_cecd": False}
     try:
         if CONFIG_FILE.exists():
             parser = configparser.ConfigParser()
@@ -41,6 +41,7 @@ def _get_config() -> dict:
                 cfg["enable_hdr"] = parser.getboolean("Settings", "enable_hdr", fallback=cfg["enable_hdr"])
                 cfg["native_res"] = parser.getboolean("Settings", "native_res", fallback=cfg["native_res"])
                 cfg["force_composite"] = parser.getboolean("Settings", "force_composite", fallback=cfg["force_composite"])
+                cfg["mask_cecd"] = parser.getboolean("Settings", "mask_cecd", fallback=cfg["mask_cecd"])
     except Exception as e:
         log.error(f"Error reading config: {e}")
     return cfg
@@ -209,6 +210,11 @@ def connect(width: int, height: int, refresh_rate: int, device: str | None = Non
     log.info("Step 4b: Saving Steam UI settings and conditionally applying streaming overrides...")
     _override_steam_settings(config)
 
+    # Step 4c: Before the display changes, so cecd can't react by waking the TV
+    if config.get("mask_cecd", False):
+        log.info("Step 4c: Masking cecd...")
+        cecd.mask(target_user)
+
     status_path = f"/sys/class/drm/{card_name}-{active_port}/status"
     edid_override_path = slot_device / active_port / "edid_override"
     edid_file = SCRIPT_DIR / "custom_edid.bin"
@@ -301,11 +307,13 @@ def disconnect() -> bool:
     state_file = SCRIPT_DIR / "virt_display.state"
     if not state_file.exists():
         _restore_steam_settings()
+        cecd.restore(target_user)
         return False
 
     state_data = state_file.read_text().strip().split("\n")
     if len(state_data) < 2:
         _restore_steam_settings()
+        cecd.restore(target_user)
         return False
 
     card_name = state_data[0]
@@ -342,6 +350,7 @@ def disconnect() -> bool:
 
     log.info("Step 4: Restoring Steam Maximum Game Resolution...")
     _restore_steam_settings()
+    cecd.restore(target_user)
 
     state_file.unlink()
     log.info("✓ Display resolution reverted!")

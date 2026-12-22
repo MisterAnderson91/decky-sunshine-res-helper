@@ -93,7 +93,7 @@ class InstallerApp(QMainWindow):
         adv_layout.setContentsMargins(10, 0, 0, 0)
         
         self.config_path = os.path.expanduser("~/.local/share/decky-sunshine-res-helper/config.conf")
-        self.default_config = {"enable_hdr": True, "native_res": True, "force_composite": False}
+        self.default_config = {"enable_hdr": True, "native_res": True, "force_composite": False, "mask_cecd": False}
         self.saved_config = self.default_config.copy()
         
         if os.path.exists(self.config_path):
@@ -105,6 +105,7 @@ class InstallerApp(QMainWindow):
                     self.saved_config["enable_hdr"] = parser.getboolean("Settings", "enable_hdr", fallback=self.saved_config["enable_hdr"])
                     self.saved_config["native_res"] = parser.getboolean("Settings", "native_res", fallback=self.saved_config["native_res"])
                     self.saved_config["force_composite"] = parser.getboolean("Settings", "force_composite", fallback=self.saved_config["force_composite"])
+                    self.saved_config["mask_cecd"] = parser.getboolean("Settings", "mask_cecd", fallback=self.saved_config["mask_cecd"])
             except Exception:
                 pass
                 
@@ -120,6 +121,11 @@ class InstallerApp(QMainWindow):
         self.cb_composite.setChecked(self.saved_config["force_composite"])
         adv_layout.addWidget(self.cb_composite)
         
+        self.cb_cecd = QCheckBox("Disable HDMI-CEC While Streaming (Keeps TV Off)")
+        self.cb_cecd.setToolTip("Masks cecd.service on connect and unmasks it on disconnect.")
+        self.cb_cecd.setChecked(self.saved_config["mask_cecd"])
+        adv_layout.addWidget(self.cb_cecd)
+        
         self.save_cfg_btn = QPushButton("Save Settings")
         self.save_cfg_btn.setMinimumHeight(35)
         self.save_cfg_btn.setStyleSheet("""
@@ -133,6 +139,7 @@ class InstallerApp(QMainWindow):
         self.cb_hdr.toggled.connect(self._on_config_changed)
         self.cb_native.toggled.connect(self._on_config_changed)
         self.cb_composite.toggled.connect(self._on_config_changed)
+        self.cb_cecd.toggled.connect(self._on_config_changed)
         
         self.layout.addWidget(self.adv_btn)
         self.layout.addWidget(self.adv_widget)
@@ -344,7 +351,8 @@ class InstallerApp(QMainWindow):
         parser["Settings"] = {
             "enable_hdr": str(self.cb_hdr.isChecked()),
             "native_res": str(self.cb_native.isChecked()),
-            "force_composite": str(self.cb_composite.isChecked())
+            "force_composite": str(self.cb_composite.isChecked()),
+            "mask_cecd": str(self.cb_cecd.isChecked())
         }
         os.makedirs(os.path.dirname(self.config_path), exist_ok=True)
         with open(self.config_path, "w") as f:
@@ -366,6 +374,7 @@ class InstallerApp(QMainWindow):
         if update_cb(self.cb_hdr, "enable_hdr"): changed = True
         if update_cb(self.cb_native, "native_res"): changed = True
         if update_cb(self.cb_composite, "force_composite"): changed = True
+        if update_cb(self.cb_cecd, "mask_cecd"): changed = True
         
         self.save_cfg_btn.setEnabled(changed)
         
@@ -374,7 +383,8 @@ class InstallerApp(QMainWindow):
         self.saved_config = {
             "enable_hdr": self.cb_hdr.isChecked(),
             "native_res": self.cb_native.isChecked(),
-            "force_composite": self.cb_composite.isChecked()
+            "force_composite": self.cb_composite.isChecked(),
+            "mask_cecd": self.cb_cecd.isChecked()
         }
         self._on_config_changed()
 

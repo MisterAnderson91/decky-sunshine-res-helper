@@ -20,7 +20,7 @@ from jeepney.bus_messages import message_bus
 from jeepney.io.blocking import open_dbus_connection
 from jeepney.low_level import HeaderFields
 
-from src import display
+from src import cecd, display
 
 log = logging.getLogger(__name__)
 
@@ -614,6 +614,10 @@ def main() -> None:
     if _is_stale(stale_virt, 4):
         log.info("Cleaning up stale virtual display state file...")
         stale_virt.unlink()
+
+    # Left masked by a crash earlier this boot
+    if not sunshine_pid:
+        cecd.restore(target_user)
 
     sleep_thread = threading.Thread(target=_dbus_listener, daemon=True, name="dbus-listener")
     sleep_thread.start()

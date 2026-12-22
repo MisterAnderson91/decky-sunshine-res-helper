@@ -11,6 +11,7 @@ It runs as a persistent daemon and automatically manages display connections by 
 - **Matches Stream Resolution**: Generates custom EDIDs on-the-fly to exactly match your Moonlight client's resolution and refresh rate.
 - **HDR Support (Optional)**: Automatically toggles HDR capability on the host based on the client's Moonlight "Enable HDR" setting. Can be configured in the installer's Advanced Options.
 - **Automatic Game Resolution Matching (Optional)**: Temporarily overrides Steam's global "Maximum Game Resolution" setting so games start and render at the client's native resolution without manual configuration, and reloads your previous setting on disconnect. Can be disabled in the installer's Advanced Options.
+- **Disable HDMI-CEC While Streaming (Optional)**: Masks SteamOS's `cecd.service` on connect and unmasks it on disconnect, for TVs that turn on during streaming. Off by default. Can be enabled in the installer's Advanced Options.
 - **Resilient & Safe**: Automatically restores your physical display when you disconnect, if Sunshine crashes, if the network drops, or before the Steam Deck goes to sleep.
 - **Easy Installation**: Ships as a standalone graphical AppImage for one-click installation and updates.
 - **Gamescope Native**: Designed to work in SteamOS Game Mode so there's no need to switch to Desktop mode for streaming.
@@ -135,6 +136,7 @@ Both `PrepareForShutdown` (via DBus) and SIGTERM trigger a graceful disconnect b
 - Very high resolutions and refresh rates may not work due to EDID 1.4 pixel-clock limits
 - Stuttering on some displays: Enable V-Sync and frame pacing in Moonlight.
 - **Black screen upon connection**: Try enabling the **Force Composite** option in the installer's Advanced Options.
+- **TV turns on while streaming**: Try enabling the **Disable HDMI-CEC While Streaming** option in the installer's Advanced Options. It only applies once a client connects, so it can't stop the TV turning on when the host itself wakes from sleep.
 
 
 ## Tested On
