@@ -29,7 +29,7 @@ SUNSHINE_UNIT_PATH = "/org/freedesktop/systemd1/unit/sunshine_2eservice"
 _lock = threading.Lock()
 _state: dict = {
     "connected": False,
-    "connect_args": None,       # (width, height, refresh_rate, device)
+    "connect_args": None,       # (width, height, refresh_rate, device, hdr)
     "sleep_was_connected": False,
     "dropped_out": False,
 }
@@ -42,7 +42,7 @@ _running = True
 # Sleep inhibitor (systemd logind delay lock)
 # ---------------------------------------------------------------------------
 
-def _acquire_inhibitor(conn) -> int | None:
+def _acquire_inhibitor() -> int | None:
     for attempt in range(15):
         try:
             addr = DBusAddress(
@@ -56,11 +56,13 @@ def _acquire_inhibitor(conn) -> int | None:
                 "ssss",
                 ("sleep", "decky-sunshine-res-helper", "Revert display resolution before sleep", "delay"),
             )
-            reply = conn.send_and_get_reply(msg)
-            # reply.body[0] is a jeepney.wrappers.UnixFd; .fileno() gives the raw fd
-            raw_fd = reply.body[0].fileno()
-            # Duplicate so the jeepney connection closing doesn't steal the fd
-            owned_fd = os.dup(raw_fd)
+            # Inhibit() replies with a file descriptor. Without enable_fds, dbus-broker
+            # drops the connection, so keep this off the listener's own connection.
+            with open_dbus_connection(bus="SYSTEM", enable_fds=True) as conn:
+                reply = conn.send_and_get_reply(msg)
+            # Duplicate the fd so jeepney's wrapper closing doesn't release the lock
+            with reply.body[0] as fd:
+                owned_fd = os.dup(fd.fileno())
             log.info("Acquired sleep inhibitor lock (fd=%d)", owned_fd)
             return owned_fd
         except ImportError:
@@ -126,11 +128,13 @@ def _on_sleep(going_to_sleep: bool) -> None:
             args = _state["connect_args"]
 
         if should_reconnect and args:
-            width, height, refresh_rate, device = args
+            width, height, refresh_rate, device, hdr = args
             log.info(
                 "Re-applying display resolution after wake: %dx%d@%d", width, height, refresh_rate
             )
-            ok = display.connect(width, height, refresh_rate, device=device)
+            ok = display.connect(
+                width, height, refresh_rate, device=device, enable_hdr=(hdr.lower() == "true")
+            )
             with _lock:
                 if ok:
                     _state["connected"] = True
@@ -252,6 +256,8 @@ def _on_sunshine_unit_changed(body) -> None:
 
 
 def _dbus_listener() -> None:
+    global _inhibitor_fd
+
     try:
         conn = open_dbus_connection(bus="SYSTEM")
 
@@ -277,9 +283,9 @@ def _dbus_listener() -> None:
         except Exception as exc:
             log.warning("Could not subscribe to systemd signals: %s", exc)
 
-        # Acquire the inhibitor here, after the connection is proven to work,
-        # rather than racing at daemon startup before the bus is fully ready.
-        _inhibitor_fd = _acquire_inhibitor(conn)
+        # Acquire the inhibitor here, after the bus is proven to work,
+        # rather than racing at daemon startup before it is fully ready.
+        _inhibitor_fd = _acquire_inhibitor()
 
         log.info("DBus listener ready (sleep, shutdown, Sunshine unit)")
 
@@ -358,12 +364,14 @@ def _watch_sunshine_logs(target_home: str) -> None:
                     args = _state.get("connect_args")
                 
                 if dropped_out and args:
-                    width, height, refresh_rate, device = args
+                    width, height, refresh_rate, device, hdr = args
                     log.info(
                         "Reconnected after drop — auto-applying display resolution: %dx%d@%d",
                         width, height, refresh_rate
                     )
-                    ok = display.connect(width, height, refresh_rate, device=device)
+                    ok = display.connect(
+                        width, height, refresh_rate, device=device, enable_hdr=(hdr.lower() == "true")
+                    )
                     with _lock:
                         if ok:
                             _state["connected"] = True
